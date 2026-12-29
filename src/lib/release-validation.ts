@@ -126,7 +126,9 @@ export function validateReleaseInput(raw: unknown): {
   }
 
   const externalUrl = cleanOptional(source.external_url);
-  if (externalUrl && !isSafeExternalUrl(externalUrl)) {
+  if (!externalUrl) {
+    errors.external_url = "App file URL is required.";
+  } else if (!isSafeExternalUrl(externalUrl)) {
     errors.external_url = "Enter a full link that starts with https:// or http://.";
   }
 

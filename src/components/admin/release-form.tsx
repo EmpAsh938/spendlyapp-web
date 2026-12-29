@@ -1,21 +1,16 @@
 "use client";
 
-import { AlertCircle, UploadCloud } from "lucide-react";
+import { AlertCircle, Link2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { createReleaseAction, updateReleaseAction } from "@/app/actions/releases";
 import {
-  ALLOWED_FILE_EXTENSIONS,
-  RELEASE_BUCKET,
-  fileExtension,
   isSafeExternalUrl,
   isValidReleaseDate,
-  sanitizeStorageFileName,
   type ReleaseInput,
 } from "@/lib/release-validation";
 import { formatFileSize } from "@/lib/releases";
-import { getBrowserSupabase } from "@/lib/supabase/browser";
 import {
   PLATFORM_LABELS,
   RELEASE_PLATFORMS,
@@ -23,8 +18,6 @@ import {
   type ReleasePlatform,
 } from "@/lib/types";
 import { btnPrimary, btnSecondary, inputClass, labelClass } from "@/lib/ui";
-
-const MAX_FILE_BYTES = 500 * 1024 * 1024;
 
 interface FormState {
   platform: ReleasePlatform;
@@ -42,12 +35,6 @@ interface FormState {
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
-}
-
-interface UploadedFile {
-  path: string;
-  name: string;
-  size: number;
 }
 
 function FieldError({ message }: { message?: string }) {
@@ -80,10 +67,8 @@ export function ReleaseForm({
     is_published: release?.is_published ?? false,
     is_latest: release?.is_latest ?? true,
   });
-  const [file, setFile] = useState<File | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -97,112 +82,6 @@ export function ReleaseForm({
       delete next[key];
       return next;
     });
-  }
-
-  function onFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const next = event.target.files?.[0] ?? null;
-    clearError("file");
-    if (!next && event.target.files?.length === 0) {
-      setFile(null);
-      return;
-    }
-    if (!next) return;
-
-    const ext = fileExtension(next.name);
-    if (!(ALLOWED_FILE_EXTENSIONS as readonly string[]).includes(ext)) {
-      setFile(null);
-      event.target.value = "";
-      setErrors((prev) => ({
-        ...prev,
-        file: "File type must be APK, AAB, IPA, or ZIP.",
-      }));
-      return;
-    }
-    if (next.size <= 0) {
-      setFile(null);
-      event.target.value = "";
-      setErrors((prev) => ({ ...prev, file: "This file is empty." }));
-      return;
-    }
-    if (next.size > MAX_FILE_BYTES) {
-      setFile(null);
-      event.target.value = "";
-      setErrors((prev) => ({
-        ...prev,
-        file: "File is too large. Maximum size is 500 MB.",
-      }));
-      return;
-    }
-    setFile(next);
-  }
-
-  async function uploadFile(
-    selected: File,
-    input: ReleaseInput,
-  ): Promise<UploadedFile> {
-    const supabase = getBrowserSupabase();
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    if (!supabase || !url || !anonKey) {
-      throw new Error("Supabase is not configured.");
-    }
-
-    const {
-      data: { session },
-      error: sessionError,
-    } = await supabase.auth.getSession();
-    if (sessionError || !session) {
-      throw new Error("Your admin session expired. Sign in again.");
-    }
-
-    const safeVersion = input.version_name.replace(/[^0-9A-Za-z.+_-]/g, "_");
-    const path = `${input.platform}/${safeVersion}/${Date.now()}-${sanitizeStorageFileName(selected.name)}`;
-    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-
-    await new Promise<void>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open(
-        "POST",
-        `${url}/storage/v1/object/${RELEASE_BUCKET}/${encodedPath}`,
-      );
-      xhr.setRequestHeader("Authorization", `Bearer ${session.access_token}`);
-      xhr.setRequestHeader("apikey", anonKey);
-      xhr.setRequestHeader(
-        "Content-Type",
-        selected.type || "application/octet-stream",
-      );
-      xhr.setRequestHeader("x-upsert", "false");
-
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) {
-          setProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
-        }
-      };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          setProgress(100);
-          resolve();
-          return;
-        }
-        let message = `Upload failed (${xhr.status}).`;
-        try {
-          const parsed = JSON.parse(xhr.responseText) as {
-            message?: string;
-            error?: string;
-          };
-          message = parsed.message || parsed.error || message;
-        } catch {
-          // Response was not JSON. Keep the default message.
-        }
-        reject(new Error(message));
-      };
-      xhr.onerror = () => {
-        reject(new Error("Upload failed. Check your connection and try again."));
-      };
-      xhr.send(selected);
-    });
-
-    return { path, name: selected.name, size: selected.size };
   }
 
   function validateClient(): Record<string, string> {
@@ -221,20 +100,10 @@ export function ReleaseForm({
     if (!isValidReleaseDate(form.release_date)) {
       next.release_date = "Use a valid date in YYYY-MM-DD format.";
     }
-    if (form.external_url.trim() && !isSafeExternalUrl(form.external_url.trim())) {
+    if (!form.external_url.trim()) {
+      next.external_url = "App file URL is required.";
+    } else if (!isSafeExternalUrl(form.external_url.trim())) {
       next.external_url = "Enter a full link that starts with https:// or http://.";
-    }
-    if (mode === "create" && !file) {
-      next.file = "Upload a release file.";
-    }
-    if (
-      mode === "edit" &&
-      !file &&
-      !release?.file_path &&
-      !release?.external_url &&
-      !form.external_url.trim()
-    ) {
-      next.file = "Upload a release file or add an external link.";
     }
     return next;
   }
@@ -253,8 +122,6 @@ export function ReleaseForm({
     setErrors({});
     setSubmitting(true);
 
-    let uploaded: UploadedFile | null = null;
-
     try {
       const input: ReleaseInput = {
         platform: form.platform,
@@ -270,26 +137,14 @@ export function ReleaseForm({
         is_latest: form.is_latest,
       };
 
-      if (file) {
-        setProgress(0);
-        uploaded = await uploadFile(file, input);
-      }
-
       const result =
         mode === "create"
-          ? await createReleaseAction(input, uploaded)
-          : await updateReleaseAction(release!.id, input, uploaded);
+          ? await createReleaseAction(input)
+          : await updateReleaseAction(release!.id, input);
 
       if (!result.ok) {
-        if (uploaded) {
-          const supabase = getBrowserSupabase();
-          if (supabase) {
-            await supabase.storage.from(RELEASE_BUCKET).remove([uploaded.path]);
-          }
-        }
         setErrors(result.fieldErrors ?? {});
         setFormError(result.error ?? "Something went wrong. Please try again.");
-        setProgress(null);
         setSubmitting(false);
         return;
       }
@@ -304,7 +159,6 @@ export function ReleaseForm({
           ? error.message
           : "Something went wrong. Please try again.",
       );
-      setProgress(null);
       setSubmitting(false);
     }
   }
@@ -454,91 +308,48 @@ export function ReleaseForm({
 
       <section className="rounded-2xl border border-border bg-surface p-5 sm:p-6">
         <h2 className="text-base font-semibold text-foreground">App file and links</h2>
-
-        <div className="mt-4">
-          <label htmlFor="file" className={labelClass}>
-            {mode === "edit" ? "Replace app file (optional)" : "App file"}
-          </label>
-          {mode === "edit" && release?.file_name ? (
-            <p className="mb-2 text-sm text-muted">
-              Current file:{" "}
-              <span className="font-medium text-foreground">{release.file_name}</span>{" "}
-              ({formatFileSize(release.file_size)})
-            </p>
-          ) : null}
-          <input
-            id="file"
-            type="file"
-            accept=".apk,.aab,.ipa,.zip"
-            onChange={onFileChange}
-            className="block w-full cursor-pointer rounded-xl border border-border bg-background/60 p-2 text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-brand-soft file:px-4 file:py-2 file:text-sm file:font-semibold file:text-brand hover:file:opacity-90"
-          />
-          <p className="mt-2 text-xs text-muted">
-            APK, AAB, IPA, or ZIP. Maximum size 500 MB.
+        {mode === "edit" && release?.file_name ? (
+          <p className="mt-3 text-sm text-muted">
+            Current file:{" "}
+            <span className="font-medium text-foreground">{release.file_name}</span>{" "}
+            ({formatFileSize(release.file_size)})
           </p>
-          {file ? (
-            <p className="mt-1.5 text-xs text-foreground">
-              Selected: {file.name} ({formatFileSize(file.size)})
-            </p>
-          ) : null}
-          <FieldError message={errors.file} />
-        </div>
-
-        {progress !== null ? (
-          <div className="mt-4">
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>{progress >= 100 ? "Upload finished" : "Uploading..."}</span>
-              <span>{progress}%</span>
-            </div>
-            <div
-              className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-surface-muted"
-              role="progressbar"
-              aria-valuenow={progress}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Upload progress"
-            >
-              <div
-                className="h-full rounded-full bg-brand transition-[width]"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-          </div>
         ) : null}
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="external_url" className={labelClass}>
-              External store link{" "}
-              <span className="font-normal text-muted">(optional)</span>
-            </label>
-            <input
-              id="external_url"
-              type="url"
-              value={form.external_url}
-              onChange={(event) => {
-                update("external_url", event.target.value);
-                clearError("external_url");
-              }}
-              placeholder="https://play.google.com/store/apps/details?id=..."
-              className={inputClass}
-            />
-            <FieldError message={errors.external_url} />
-          </div>
+        <div className="mt-4">
+          <label htmlFor="external_url" className={labelClass}>
+            App file URL
+          </label>
+          <input
+            id="external_url"
+            type="url"
+            value={form.external_url}
+            onChange={(event) => {
+              update("external_url", event.target.value);
+              clearError("external_url");
+            }}
+            placeholder="https://github.com/you/repo/releases/download/v1.2.0/app.apk"
+            className={inputClass}
+            required
+          />
+          <p className="mt-2 text-xs text-muted">
+            Direct download link for the APK, AAB, IPA, or ZIP file. For example, a GitHub release asset link. No file upload to Supabase is needed.
+          </p>
+          <FieldError message={errors.external_url} />
+        </div>
 
-          <div>
-            <label htmlFor="checksum" className={labelClass}>
-              Checksum <span className="font-normal text-muted">(optional)</span>
-            </label>
-            <input
-              id="checksum"
-              value={form.checksum}
-              onChange={(event) => update("checksum", event.target.value)}
-              placeholder="SHA-256 hash"
-              className={inputClass}
-            />
-            <FieldError message={errors.checksum} />
-          </div>
+        <div className="mt-5 max-w-xs">
+          <label htmlFor="checksum" className={labelClass}>
+            Checksum <span className="font-normal text-muted">(optional)</span>
+          </label>
+          <input
+            id="checksum"
+            value={form.checksum}
+            onChange={(event) => update("checksum", event.target.value)}
+            placeholder="SHA-256 hash"
+            className={inputClass}
+          />
+          <FieldError message={errors.checksum} />
         </div>
       </section>
 
@@ -583,13 +394,11 @@ export function ReleaseForm({
 
       <div className="flex flex-wrap items-center gap-3">
         <button type="submit" disabled={submitting} className={btnPrimary}>
-          <UploadCloud className="h-4 w-4" aria-hidden />
+          <Link2 className="h-4 w-4" aria-hidden />
           {submitting
-            ? progress !== null && progress < 100
-              ? `Uploading... ${progress}%`
-              : "Saving..."
+            ? "Saving..."
             : mode === "create"
-              ? "Upload release"
+              ? "Create release"
               : "Save changes"}
         </button>
         <Link href="/admin/releases" className={btnSecondary}>

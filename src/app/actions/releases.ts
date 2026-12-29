@@ -2,10 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { getAdminUser } from "@/lib/auth";
-import { RELEASE_BUCKET, validateReleaseInput, validateUploadedFile } from "@/lib/release-validation";
+import { RELEASE_BUCKET, validateReleaseInput } from "@/lib/release-validation";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { createServerSupabase } from "@/lib/supabase/server";
-import type { Release } from "@/lib/types";
+
 
 export interface ReleaseActionResult {
   ok?: true;
@@ -58,7 +58,6 @@ function isUuid(value: unknown): value is string {
 
 export async function createReleaseAction(
   rawInput: unknown,
-  rawFile: unknown,
 ): Promise<ReleaseActionResult> {
   const adminUser = await getAdminUser();
   if (!adminUser) return { error: "You must be signed in as an admin." };
@@ -67,28 +66,21 @@ export async function createReleaseAction(
   if (!supabase) return { error: "Supabase is not configured." };
 
   const { value, errors } = validateReleaseInput(rawInput);
-  const fileResult = validateUploadedFile(rawFile, true);
-  const fieldErrors: Record<string, string> = { ...errors };
-  if (fileResult.error) fieldErrors.file = fileResult.error;
 
-  if (!value || !fileResult.value) {
-    return { error: "Please fix the fields marked below.", fieldErrors };
+  if (!value) {
+    return {
+      error: "Please fix the fields marked below.",
+      fieldErrors: errors,
+    };
   }
 
-  const file = fileResult.value;
   const { data, error } = await supabase
     .from("app_releases")
-    .insert({
-      ...value,
-      file_path: file.path,
-      file_name: file.name,
-      file_size: file.size,
-    })
+    .insert(value)
     .select("id")
     .single();
 
   if (error || !data) {
-    await cleanupFile(file.path);
     return { error: `Could not save the release: ${error?.message ?? "Unknown error"}` };
   }
 
@@ -104,7 +96,6 @@ export async function createReleaseAction(
 export async function updateReleaseAction(
   id: string,
   rawInput: unknown,
-  rawFile: unknown,
 ): Promise<ReleaseActionResult> {
   const adminUser = await getAdminUser();
   if (!adminUser) return { error: "You must be signed in as an admin." };
@@ -120,42 +111,23 @@ export async function updateReleaseAction(
     .maybeSingle();
 
   if (fetchError || !existingData) return { error: "Release not found." };
-  const existing = existingData as Release;
 
   const { value, errors } = validateReleaseInput(rawInput);
-  const fileResult = validateUploadedFile(rawFile, false);
-  const fieldErrors: Record<string, string> = { ...errors };
-  if (fileResult.error) fieldErrors.file = fileResult.error;
 
-  if (!value || fileResult.error) {
-    return { error: "Please fix the fields marked below.", fieldErrors };
-  }
-
-  let newFilePath: string | null = null;
-  let payload: Record<string, unknown> = { ...value };
-
-  if (fileResult.value) {
-    newFilePath = fileResult.value.path;
-    payload = {
-      ...payload,
-      file_path: fileResult.value.path,
-      file_name: fileResult.value.name,
-      file_size: fileResult.value.size,
+  if (!value) {
+    return {
+      error: "Please fix the fields marked below.",
+      fieldErrors: errors,
     };
   }
 
   const { error } = await supabase
     .from("app_releases")
-    .update(payload)
+    .update(value)
     .eq("id", id);
 
   if (error) {
-    if (newFilePath) await cleanupFile(newFilePath);
     return { error: `Could not update the release: ${error.message}` };
-  }
-
-  if (newFilePath && existing.file_path && existing.file_path !== newFilePath) {
-    await cleanupFile(existing.file_path);
   }
 
   if (value.is_latest) {
