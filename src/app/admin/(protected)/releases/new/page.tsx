@@ -13,10 +13,10 @@ export default function NewReleasePage() {
         Back to releases
       </Link>
       <h1 className="mt-4 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-        Add new version
+        Upload new version
       </h1>
       <p className="mt-1.5 text-sm text-muted">
-        Add the app file URL and release details. You can save it as a draft first.
+        Add the app file and release details. You can save it as a draft first.
       </p>
       <div className="mt-8">
         <ReleaseForm mode="create" />

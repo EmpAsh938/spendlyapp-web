@@ -16,7 +16,6 @@ export interface ReleaseInput {
   min_os_version: string | null;
   release_date: string;
   checksum: string | null;
-  external_url: string | null;
   is_published: boolean;
   is_latest: boolean;
 }
@@ -125,13 +124,6 @@ export function validateReleaseInput(raw: unknown): {
     errors.checksum = "Checksum must be 200 characters or less.";
   }
 
-  const externalUrl = cleanOptional(source.external_url);
-  if (!externalUrl) {
-    errors.external_url = "App file URL is required.";
-  } else if (!isSafeExternalUrl(externalUrl)) {
-    errors.external_url = "Enter a full link that starts with https:// or http://.";
-  }
-
   const value: ReleaseInput = {
     platform,
     version_name: versionName,
@@ -141,7 +133,6 @@ export function validateReleaseInput(raw: unknown): {
     min_os_version: minOsVersion,
     release_date: releaseDate,
     checksum,
-    external_url: externalUrl,
     is_published: source.is_published === true,
     is_latest: source.is_latest === true,
   };
